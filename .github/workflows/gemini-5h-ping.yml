@@ -1,9 +1,9 @@
-name: Claude 5h ping
+name: Gemini 5h ping
 
-# Sends one tiny message to Claude right after the 5-hour usage window resets,
+# Sends one tiny message to Gemini right after the 5-hour usage window resets,
 # so the next window starts immediately. Cron times are UTC.
 # cron-job.org starts a `check` run every 5 minutes, because GitHub skips many
-# scheduled runs. Modes: Actions > Claude 5h ping > Run workflow. See README.md.
+# scheduled runs. Modes: Actions > Gemini 5h ping > Run workflow. See README.md.
 on:
   schedule:
     - cron: '17 * * * *'  # backup check: hourly, in case the outside timer is down
@@ -20,7 +20,7 @@ on:
           - check
         default: plan
       start:
-        description: 'plan: when you start, Eastern (DC) time (9am, 18:30, tomorrow 9am, sat 10am, 2026-09-20 14:00)'
+        description: 'plan: when you start, Moscow time (9am, 18:30, tomorrow 9am, sat 10am, 2026-09-20 14:00)'
         type: string
         required: false
       reset_after:
@@ -32,6 +32,7 @@ permissions: {}
 
 env:
   TIMEZONE: Europe/Moscow
+  GEMINI_MODEL: gemini-2.5-pro
   WINDOW_SECONDS: 18000 # 5 hours
   MARGIN_SECONDS: 60    # ping this long after a reset, never before it
   LEAD_SECONDS: 900     # start waiting when a ping is less than 15 min away
@@ -57,7 +58,7 @@ jobs:
       - uses: actions/cache/save@v4
         with:
           path: plan
-          key: plan-${{ github.run_id }}-${{ github.run_attempt }}
+          key: gemini-plan-${{ github.run_id }}-${{ github.run_attempt }}
 
   ping:
     needs: plan
@@ -67,7 +68,7 @@ jobs:
     permissions:
       contents: read
     concurrency:
-      group: claude-5h-ping
+      group: gemini-5h-ping
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
@@ -76,15 +77,15 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: state
-          key: next-reset-${{ github.run_id }}
-          restore-keys: next-reset-
+          key: gemini-next-reset-${{ github.run_id }}
+          restore-keys: gemini-next-reset-
 
       - name: Load planned start
         uses: actions/cache/restore@v4
         with:
           path: plan
-          key: plan-${{ github.run_id }}
-          restore-keys: plan-
+          key: gemini-plan-${{ github.run_id }}
+          restore-keys: gemini-plan-
 
       - name: Decide when to ping
         id: check
@@ -97,18 +98,19 @@ jobs:
         with:
           node-version: 22
 
-      - name: Install Claude Code
+      - name: Install Gemini CLI
         if: steps.check.outputs.due == 'true'
-        run: npm install -g @anthropic-ai/claude-code
+        run: npm install -g @google/gemini-cli
 
       - name: Wait until ping time
         if: steps.check.outputs.due == 'true' && steps.check.outputs.wait != '0'
         run: sleep ${{ steps.check.outputs.wait }}
 
-      - name: Send ping and read the next reset time
+      - name: Send ping and save the next reset time
         if: steps.check.outputs.due == 'true'
         env:
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          GEMINI_OAUTH_CREDS: ${{ secrets.GEMINI_OAUTH_CREDS }}
+          GOOGLE_CLOUD_PROJECT: ${{ secrets.GOOGLE_CLOUD_PROJECT }}
           CONSUME: ${{ steps.check.outputs.consume }}
         run: bash scripts/ping.sh
 
@@ -117,7 +119,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: state
-          key: next-reset-${{ github.run_id }}-${{ github.run_attempt }}
+          key: gemini-next-reset-${{ github.run_id }}-${{ github.run_attempt }}
 
   keepalive:
     if: github.event.schedule == '27 4 * * 1'
@@ -129,4 +131,4 @@ jobs:
       - name: Re-enable workflow
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/claude-5h-ping.yml/enable"
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/gemini-5h-ping.yml/enable"
