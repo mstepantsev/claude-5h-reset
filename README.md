@@ -23,7 +23,7 @@ then click **Run workflow**. This works from your phone's browser too.
 so the window resets at about 10:00 AM. You use the rest of that window from 9 to 10,
 then get a fresh 5 hours.
 
-- `start` is Moscow (`Europe/Moscow`) time. Examples: `9am`, `18:30`, `tomorrow 9am`, `sat 10am`, `2026-09-20 14:00`.
+- `start` is Thailand (`Asia/Bangkok`) time. Examples: `9am`, `18:30`, `tomorrow 9am`, `sat 10am`, `2026-09-20 14:00`.
 - A time without a date that has already passed today means tomorrow.
 - After midnight, `tomorrow` means the day after. Use a day name like `mon 10am` to avoid mix-ups.
 - If you start in less than about 4 hours, that exact reset is no longer possible.
@@ -108,7 +108,7 @@ repo inactivity (a public-repo rule).
 ### 4. Test
 
 Run workflow **Gemini 5h ping** with mode `ping-now`. The run summary shows
-**Next reset: …**, which should match `agy -p /usage` (converted to Moscow time).
+**Next reset: …**, which should match `agy -p /usage` (converted to Thailand time).
 
 ## Are my tokens safe?
 

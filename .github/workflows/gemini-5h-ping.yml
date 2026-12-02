@@ -21,7 +21,7 @@ on:
           - check
         default: plan
       start:
-        description: 'plan: when you start, Moscow time (9am, 18:30, tomorrow 9am, sat 10am, 2026-09-20 14:00)'
+        description: 'plan: when you start, Thailand time (9am, 18:30, tomorrow 9am, sat 10am, 2026-09-20 14:00)'
         type: string
         required: false
       reset_after:
@@ -32,7 +32,7 @@ on:
 permissions: {}
 
 env:
-  TIMEZONE: Europe/Moscow
+  TIMEZONE: Asia/Bangkok
   AGY_MODEL: gemini-4-hydrogen-low
   AGY_QUOTA_GROUP: Gemini Models
   WINDOW_SECONDS: 18000 # 5 hours
