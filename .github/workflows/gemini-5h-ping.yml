@@ -1,9 +1,10 @@
 name: Gemini 5h ping
 
-# Sends one tiny message to Gemini right after the 5-hour usage window resets,
-# so the next window starts immediately. Cron times are UTC.
-# cron-job.org starts a `check` run every 5 minutes, because GitHub skips many
-# scheduled runs. Modes: Actions > Gemini 5h ping > Run workflow. See README.md.
+# Sends one tiny message to Gemini via Antigravity CLI (agy) right after the
+# 5-hour usage window resets, so the next window starts immediately.
+# Cron times are UTC. cron-job.org starts a `check` run every 5 minutes,
+# because GitHub skips many scheduled runs.
+# Modes: Actions > Gemini 5h ping > Run workflow. See README.md.
 on:
   schedule:
     - cron: '17 * * * *'  # backup check: hourly, in case the outside timer is down
@@ -32,7 +33,8 @@ permissions: {}
 
 env:
   TIMEZONE: Europe/Moscow
-  GEMINI_MODEL: gemini-2.5-pro
+  AGY_MODEL: gemini-4-hydrogen-low
+  AGY_QUOTA_GROUP: Gemini Models
   WINDOW_SECONDS: 18000 # 5 hours
   MARGIN_SECONDS: 60    # ping this long after a reset, never before it
   LEAD_SECONDS: 900     # start waiting when a ping is less than 15 min away
@@ -93,24 +95,20 @@ jobs:
           FORCE: ${{ inputs.mode == 'ping-now' }}
         run: bash scripts/decide.sh
 
-      - uses: actions/setup-node@v4
+      - name: Install Antigravity CLI
         if: steps.check.outputs.due == 'true'
-        with:
-          node-version: 22
-
-      - name: Install Gemini CLI
-        if: steps.check.outputs.due == 'true'
-        run: npm install -g @google/gemini-cli
+        run: |
+          curl -fsSL https://antigravity.google/cli/install.sh | bash
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Wait until ping time
         if: steps.check.outputs.due == 'true' && steps.check.outputs.wait != '0'
         run: sleep ${{ steps.check.outputs.wait }}
 
-      - name: Send ping and save the next reset time
+      - name: Send ping and read the next reset time
         if: steps.check.outputs.due == 'true'
         env:
-          GEMINI_OAUTH_CREDS: ${{ secrets.GEMINI_OAUTH_CREDS }}
-          GOOGLE_CLOUD_PROJECT: ${{ secrets.GOOGLE_CLOUD_PROJECT }}
+          AGY_OAUTH_TOKEN: ${{ secrets.AGY_OAUTH_TOKEN }}
           CONSUME: ${{ steps.check.outputs.consume }}
         run: bash scripts/ping.sh
 

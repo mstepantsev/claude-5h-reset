@@ -1,134 +1,93 @@
 #!/usr/bin/env bash
-# Sends one tiny message to Gemini CLI and saves the next reset time to state/.
+# Sends one tiny message to Gemini via Antigravity CLI (agy) and saves the next
+# 5-hour reset time reported by `agy -p /usage` to state/.
 set -euo pipefail
 
 say() { echo "$1"; echo "$1" >> "$GITHUB_STEP_SUMMARY"; }
 
-if [ -z "${GEMINI_OAUTH_CREDS:-}" ]; then
-  echo "::error::Secret GEMINI_OAUTH_CREDS is not set. Run 'npx @google/gemini-cli' locally to sign in with Google, then add ~/.gemini/oauth_creds.json as the GEMINI_OAUTH_CREDS repository secret."
+if [ -z "${AGY_OAUTH_TOKEN:-}" ]; then
+  echo "::error::Secret AGY_OAUTH_TOKEN is not set. Run 'agy' on Linux to sign in with Google, then add ~/.gemini/antigravity-cli/antigravity-oauth-token as the AGY_OAUTH_TOKEN repository secret."
   exit 1
 fi
 
-if ! jq -e . >/dev/null 2>&1 <<<"$GEMINI_OAUTH_CREDS"; then
-  echo "::error::Secret GEMINI_OAUTH_CREDS is not valid JSON. Copy the full contents of ~/.gemini/oauth_creds.json."
+if ! jq -e . >/dev/null 2>&1 <<<"$AGY_OAUTH_TOKEN"; then
+  echo "::error::Secret AGY_OAUTH_TOKEN is not valid JSON. Copy the full contents of ~/.gemini/antigravity-cli/antigravity-oauth-token."
   exit 1
 fi
 
-mkdir -p "$HOME/.gemini" state
+mkdir -p "$HOME/.gemini/antigravity-cli" state
 umask 077
-printf '%s\n' "$GEMINI_OAUTH_CREDS" > "$HOME/.gemini/oauth_creds.json"
-cat > "$HOME/.gemini/settings.json" <<'EOF'
-{
-  "security": {
-    "auth": {
-      "selectedType": "oauth-personal"
-    }
-  }
-}
-EOF
+printf '%s\n' "$AGY_OAUTH_TOKEN" > "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
 umask 022
 
-# Prevent Gemini CLI from hanging on interactive browser auth in CI.
-export CI=true
-export NO_BROWSER=true
+MODEL="${AGY_MODEL:-gemini-4-hydrogen-low}"
+QUOTA_GROUP="${AGY_QUOTA_GROUP:-Gemini Models}"
 
-MODEL="${GEMINI_MODEL:-gemini-2.5-pro}"
-WINDOW="${WINDOW_SECONDS:-18000}"
-
-parse_reset_delay() {
-  local text="$1"
-  local h=0 m=0 s=0
-  # Match durations like "2h15m30s", "4h59m", "45m10s", "30s" (avoiding "500ms" etc.)
-  if [[ "$text" =~ (^|[^a-zA-Z0-9])([0-9]+)h([0-9]+)m([0-9]+)s([^a-zA-Z0-9]|$) ]]; then
-    h=${BASH_REMATCH[2]}; m=${BASH_REMATCH[3]}; s=${BASH_REMATCH[4]}
-  elif [[ "$text" =~ (^|[^a-zA-Z0-9])([0-9]+)h([0-9]+)m([^a-zA-Z0-9]|$) ]]; then
-    h=${BASH_REMATCH[2]}; m=${BASH_REMATCH[3]}
-  elif [[ "$text" =~ (^|[^a-zA-Z0-9])([0-9]+)m([0-9]+)s([^a-zA-Z0-9]|$) ]]; then
-    m=${BASH_REMATCH[2]}; s=${BASH_REMATCH[3]}
-  elif [[ "$text" =~ (^|[^a-zA-Z0-9])([0-9]+)h([^a-zA-Z0-9]|$) ]]; then
-    h=${BASH_REMATCH[2]}
-  elif [[ "$text" =~ (^|[^a-zA-Z0-9])([0-9]+)m([^a-zA-Z0-9]|$) ]]; then
-    m=${BASH_REMATCH[2]}
-  elif [[ "$text" =~ (^|[^a-zA-Z0-9.])([0-9]+)s([^a-zA-Z0-9]|$) ]]; then
-    s=${BASH_REMATCH[2]}
+read_reset_from_usage() {
+  local usage_out line ts epoch
+  usage_out=$(agy -p /usage 2>/dev/null || true)
+  [ -n "$usage_out" ] && echo "$usage_out" >&2
+  # Non-TTY output (tab-separated ISO-8601):
+  # Gemini Models	Five Hour Limit Remaining	74%	2026-12-02T10:24:34Z
+  # TTY output:
+  # Gemini Models          Five Hour Limit Remaining  79%   2026-12-02 10:24 UTC
+  line=$(grep -F "$QUOTA_GROUP" <<<"$usage_out" | grep -F "Five Hour Limit Remaining" | head -n 1 || true)
+  if [[ "$line" =~ ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z) ]]; then
+    ts="${BASH_REMATCH[1]}"
+  elif [[ "$line" =~ ([0-9]{4}-[0-9]{2}-[0-9]{2}[[:space:]]+[0-9]{2}:[0-9]{2}[[:space:]]+UTC) ]]; then
+    ts="${BASH_REMATCH[1]}"
   else
     return 1
   fi
-  echo $(( 10#$h * 3600 + 10#$m * 60 + 10#$s ))
+  epoch=$(date -u -d "$ts" +%s 2>/dev/null || echo 0)
+  if [ "$epoch" -gt 0 ]; then
+    echo "$epoch"
+    return 0
+  fi
+  return 1
 }
-
-tmp_out=$(mktemp)
-tmp_err=$(mktemp)
-trap 'rm -f "$tmp_out" "$tmp_err"' EXIT
 
 reset=""
 for attempt in 1 2 3; do
   set +e
-  gemini \
+  out=$(agy \
+    -p "Reply with the single word: ok" \
     --model "$MODEL" \
     --output-format json \
-    -p "Reply with the single word: ok" \
-    >"$tmp_out" 2>"$tmp_err"
+    --disable-slash-commands \
+    --print-timeout 2m)
   rc=$?
   set -e
 
   now=$(date +%s)
-  out=$(cat "$tmp_out")
-  err=$(cat "$tmp_err")
+  status=$(jq -r '.status // empty' <<<"$out" 2>/dev/null || true)
+  reply=$(jq -r '.response // empty' <<<"$out" 2>/dev/null | tr '\n' ' ' | sed 's/[[:space:]]*$//')
+  err_msg=$(jq -r '.error // empty' <<<"$out" 2>/dev/null || true)
 
-  # Gemini CLI --output-format json emits a pretty-printed JSON object.
-  if jq -e . >/dev/null 2>&1 <<<"$out"; then
-    json="$out"
-  else
-    # Fallback: strip any non-JSON preamble before the first '{'.
-    json=$(awk 'found || /^[[:space:]]*\{/ { found=1; print }' <<<"$out")
-    if ! jq -e . >/dev/null 2>&1 <<<"$json"; then
-      json=""
-    fi
-  fi
+  echo "Antigravity ($MODEL) status=${status:-exit_$rc} reply=${reply:-<nothing>}"
+  [ -n "$err_msg" ] && echo "Error: $err_msg"
 
-  reply=""
-  err_msg=""
-  if [ -n "$json" ]; then
-    reply=$(jq -r '.response // empty' <<<"$json" 2>/dev/null || true)
-    err_msg=$(jq -r '.error.message // empty' <<<"$json" 2>/dev/null || true)
-  fi
-  combined_err="${err_msg}${err_msg:+$'\n'}${err}"
+  reset=$(read_reset_from_usage || true)
 
-  if [ "$rc" -eq 0 ] && [ -n "$reply" ] && [ -z "$err_msg" ]; then
-    echo "Gemini ($MODEL) replied: $reply"
-    # Gemini CLI does not return a server reset timestamp on normal replies,
-    # so we track the window as now + WINDOW_SECONDS (default 5 hours).
-    reset=$((now + WINDOW))
-    break
-  fi
-
-  echo "Attempt $attempt failed (exit $rc)."
-  [ -n "$combined_err" ] && echo "$combined_err"
-
-  # If we hit a quota/rate-limit error, try to read the reset time instead of failing.
-  if grep -Eqi '429|RESOURCE_EXHAUSTED|quota|rate.?limit' <<<"$combined_err"; then
-    if delay=$(parse_reset_delay "$combined_err"); then
-      reset=$((now + delay))
-      if [ "$delay" -lt 300 ] && [ "$attempt" -lt 3 ]; then
-        sleep $(( delay + MARGIN_SECONDS ))
+  if [ -z "$reset" ]; then
+    if [ "$rc" -ne 0 ] || [ "$status" != "SUCCESS" ]; then
+      if [ "$attempt" -lt 3 ]; then
+        sleep 10
         continue
       fi
-      echo "::warning::Quota currently exhausted. Parsed reset in ${delay}s."
-      break
+      echo "::error::Ping failed and /usage returned no reset time. AGY_OAUTH_TOKEN may be expired or invalid."
+      exit 1
     fi
-    echo "::warning::Quota/rate-limit hit without a parseable reset time. Checking again in 30 minutes."
+    echo "::warning::Antigravity replied but /usage returned no active 5-hour reset time. Checking again in 30 minutes."
     reset=$((now + 1800))
-    break
-  fi
-
-  if [ "$attempt" -lt 3 ]; then
-    sleep 10
+  elif [ $((reset - now)) -lt 300 ] && [ "$attempt" -lt 3 ]; then
+    # Landed just before the old window ended: wait for the reset and ping again.
+    wait_s=$(( reset - now + MARGIN_SECONDS ))
+    [ "$wait_s" -lt 0 ] && wait_s=0
+    sleep "$wait_s"
     continue
   fi
-
-  echo "::error::Ping failed. GEMINI_OAUTH_CREDS may be expired or invalid."
-  exit 1
+  break
 done
 
 echo "$reset" > state/next-reset
